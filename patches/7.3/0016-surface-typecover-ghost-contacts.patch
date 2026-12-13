@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rayla <trail-b1az3r@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 22:45:00 +0000
+Subject: [PATCH] hid/multitouch: release Surface Type Cover contacts the
+ device stops reporting
+
+The Type Cover touchpad sometimes drops a finger's lift report. Without
+MT_QUIRK_NOT_SEEN_MEANS_UP the slot then stays down for good: the sticky
+finger timer never fires because the cover keeps sending (empty) frames.
+Each lost lift leaves one more ghost contact, so one finger stops moving
+the pointer, two fingers act like one, then three like one.
+
+Treat contacts missing from a complete frame as lifted, as Windows
+precision touchpads require.
+
+Signed-off-by: Rayla <trail-b1az3r@users.noreply.github.com>
+---
+ drivers/hid/hid-multitouch.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hid/hid-multitouch.c b/drivers/hid/hid-multitouch.c
+--- a/drivers/hid/hid-multitouch.c
++++ b/drivers/hid/hid-multitouch.c
+@@ -490,7 +490,8 @@
+ 			MT_QUIRK_HOVERING |
+ 			MT_QUIRK_CONTACT_CNT_ACCURATE |
+ 			MT_QUIRK_STICKY_FINGERS |
+-			MT_QUIRK_WIN8_PTP_BUTTONS,
++			MT_QUIRK_WIN8_PTP_BUTTONS |
++			MT_QUIRK_NOT_SEEN_MEANS_UP,
+ 		.export_all_inputs = true
+ 	},
+ 	{ }
+-- 
+2.56.1
+

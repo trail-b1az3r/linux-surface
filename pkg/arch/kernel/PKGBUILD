@@ -4,7 +4,7 @@
 
 pkgbase=linux-surface
 pkgver=7.3.4.arch1
-pkgrel=2
+pkgrel=3
 pkgdesc='Linux'
 url='https://github.com/archlinux/linux'
 arch=(
@@ -64,6 +64,7 @@ source=(
   0013-cameras.patch
   0014-amd-gpio.patch
   0015-hid-surface.patch
+  0016-surface-typecover-ghost-contacts.patch
 )
 source_x86_64=(config.x86_64)
 validpgpkeys=(
@@ -91,7 +92,8 @@ b2sums=('9b75f615d0a03d6627d7e3db4397882d602161db13cd5efd6226e0e5c5f970d1baea676
         '6fc019e04c47473cd4e5aec5478615a0e204a6cf8018db956af58e0ee0ea2712878e0bd0b220fbe88979a2ad2734194b09dc32d8975920f7e8ed879dfb0f29d8'
         'e37c5349cc11171c5e75065c216466306dc445be4e6b7286370a3712f62a4491f68375079fa28514e6599118cc3cf55b8bf95c440bd8aa5e57910abcf3ba6950'
         '8dc934fe24742048667c2acafd2ce2e204423094450633a641efdff17eb973cbf174a4d664baffb3fbc83caf0874b2880b2309ec03bd47358370b55aefad3daa'
-        'db7b486b7a03bb3dd7201a7bcb45eda3aa44c9b4c6d4be92c643cfcc24989d796a8e622ee5cb2411f0864b72bf0d054b2f7c5907f371e029f656ea241e4b9632')
+        'db7b486b7a03bb3dd7201a7bcb45eda3aa44c9b4c6d4be92c643cfcc24989d796a8e622ee5cb2411f0864b72bf0d054b2f7c5907f371e029f656ea241e4b9632'
+        '5d584db2bc50a5c678e1e3e2be1f626d03775fd70f0cf189ed87099c348d2f9bcf5826bb4b53b53333fc3f06f208b5dd2e6c59dd9445e5524373af6e4c252b31')
 b2sums_x86_64=('6948a9e708325cb54446530da2bd6ded6f0717a534893fff6acaa1a113bce42eed085f6cc5b3a7972f9a1aa4e6bc7d8484ab2bf74ae3253d444fb274a23beae1')
 
 # https://www.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc
@@ -115,7 +117,8 @@ sha256sums=('b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f'
             '35fd85636ef3ce06f4117230ca90cb4be33b53a838531fbb0f9a31ab4e814fc5'
             '00a2d2569ea2405f09a0c57523c2ba2bb5fd114df675307ae616b00d496431c7'
             '0da0197f24043f56d65eb71fcf9c38208d84d6922856ac712042a9aea67f88ca'
-            '24a172f48c82d31d10e9216c66c9c72438518af4fd002096bd01e40ae69de1ca')
+            '24a172f48c82d31d10e9216c66c9c72438518af4fd002096bd01e40ae69de1ca'
+            '3183c396bb95a4d0c07ab3159a3eafcfd73b04e8e0b724f3ee1bad024a51e4d9')
 
 export KBUILD_BUILD_HOST=archlinux
 export KBUILD_BUILD_USER=$pkgbase
