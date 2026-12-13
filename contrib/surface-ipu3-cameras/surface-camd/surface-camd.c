@@ -291,6 +291,12 @@ struct cam {
 	int wait_s;		/* wait for the sensor to appear */
 	double target;		/* AE target, fraction of full scale (linear) */
 	double saturation;
+	/* lens shading: gain at the image corner minus 1, for red and blue
+	 * relative to green, and for brightness. The lenses darken the corners
+	 * and drop red faster than green, which leaves the edges green/cyan. */
+	double lsc_r, lsc_b, lsc_y;
+	bool ccm_on;			/* apply the colour matrix below */
+	double ccm[9];			/* camera RGB -> sRGB, rows sum to 1 */
 
 	/* devices */
 	struct media media;
@@ -305,6 +311,7 @@ struct cam {
 	unsigned int ow, oh;		/* output */
 	unsigned int bw, bh;		/* processed image before scaling (half size for Bayer) */
 	uint16_t *xmap, *ymap;		/* output pixel -> processed pixel (crop + scale) */
+	uint16_t *rx2, *ry2;		/* squared distance from the centre, 4096 = corner */
 	unsigned int sstep;		/* statistics: every sstep-th pixel and row (~10000 samples) */
 	int r_idx, b_idx;		/* positions in 2x2 Bayer block */
 	bool rot180;
@@ -786,6 +793,28 @@ static void setup_maps(struct cam *c)
 		c->xmap[i] = (uint16_t)(x0 + (uint64_t)(2 * i + 1) * cw / (2 * c->ow));
 	for (unsigned int i = 0; i < c->oh; i++)
 		c->ymap[i] = (uint16_t)(y0 + (uint64_t)(2 * i + 1) * ch / (2 * c->oh));
+
+	/* r^2 = x^2 + y^2, split so the per-pixel cost is one add */
+	free(c->rx2);
+	free(c->ry2);
+	c->rx2 = calloc(c->ow, sizeof(*c->rx2));
+	c->ry2 = calloc(c->oh, sizeof(*c->ry2));
+	if (!c->rx2 || !c->ry2)
+		die("out of memory");
+	{
+		double hx = c->bw / 2.0, hy = c->bh / 2.0, d2 = hx * hx + hy * hy;
+
+		for (unsigned int i = 0; i < c->ow; i++) {
+			double dx = c->xmap[i] + 0.5 - hx;
+
+			c->rx2[i] = (uint16_t)lrint(dx * dx / d2 * 4096);
+		}
+		for (unsigned int i = 0; i < c->oh; i++) {
+			double dy = c->ymap[i] + 0.5 - hy;
+
+			c->ry2[i] = (uint16_t)lrint(dy * dy / d2 * 4096);
+		}
+	}
 	c->sstep = (unsigned int)sqrt((double)c->ow * c->oh / 10000.0);
 	if (c->sstep < 1)
 		c->sstep = 1;
@@ -909,7 +938,15 @@ static void process_bayer(struct cam *c, const uint8_t *raw, struct stats *st)
 	const int gb = (int)lrint(c->wb_b * c->soft_gain * norm * 256);
 	const int sat = (int)lrint(c->saturation * 256);
 	const int dark = 20;	/* below this (10-bit, after black) a pixel is too noisy for AWB */
+	const int ly = (int)lrint(c->lsc_y * 4096);
+	const int lr = (int)lrint(c->lsc_r * 4096);
+	const int lb = (int)lrint(c->lsc_b * 4096);
+	const bool lsc = ly || lr || lb;
+	int m[9];
 	int g1_idx = -1, g2_idx = -1, cur_row = -1;
+
+	for (int i = 0; i < 9; i++)
+		m[i] = (int)lrint(c->ccm[i] * 256);
 
 	for (int i = 0; i < 4; i++) {
 		if (i == c->r_idx || i == c->b_idx)
@@ -948,6 +985,14 @@ static void process_bayer(struct cam *c, const uint8_t *raw, struct stats *st)
 			if (r < 0) r = 0;
 			if (g < 0) g = 0;
 			if (b < 0) b = 0;
+			if (lsc) {
+				int d = c->rx2[ox] + c->ry2[oy];
+				int fy = 4096 + ((ly * d) >> 12);
+
+				r = (r * (fy + ((lr * d) >> 12))) >> 12;
+				g = (g * fy) >> 12;
+				b = (b * (fy + ((lb * d) >> 12))) >> 12;
+			}
 
 			bool sample = sample_row && scount-- == 0;
 
@@ -959,8 +1004,12 @@ static void process_bayer(struct cam *c, const uint8_t *raw, struct stats *st)
 				hi = hi > px[3] ? hi : px[3];
 				for (int k = 0; k < 4; k++)
 					raw_sample(st, px[k]);
-				/* AWB only from pixels that are neither clipped nor noise */
-				if (hi < 1000 && r > dark && g > dark && b > dark) {
+				/* AWB only from pixels that are neither clipped nor noise.
+				 * Judge noise by green, the strongest channel: a test on
+				 * each channel threw out every warm pixel (little blue)
+				 * in dim light, so AWB saw a bluish scene and turned the
+				 * picture green-yellow. */
+				if (hi < 1000 && g > dark && r > 2 && b > 2) {
 					double cr = r * c->wb_r, cb = b * c->wb_b;
 					double mx = fmax(fmax(cr, g), cb), mn = fmin(fmin(cr, g), cb);
 
@@ -982,6 +1031,16 @@ static void process_bayer(struct cam *c, const uint8_t *raw, struct stats *st)
 			r = (r * gr) >> 8;
 			g = (g * gg) >> 8;
 			b = (b * gb) >> 8;
+			if (c->ccm_on && r < 1023 && g < 1023 && b < 1023) {
+				/* clipped pixels keep their colour: a matrix on them turns highlights pink */
+				int cr = (m[0] * r + m[1] * g + m[2] * b) >> 8;
+				int cg = (m[3] * r + m[4] * g + m[5] * b) >> 8;
+				int cb = (m[6] * r + m[7] * g + m[8] * b) >> 8;
+
+				r = cr < 0 ? 0 : cr;
+				g = cg < 0 ? 0 : cg;
+				b = cb < 0 ? 0 : cb;
+			}
 			if (sample) {
 				st->sum_y += (r * 77 + g * 150 + b * 29) >> 8;
 				st->n++;
@@ -1238,7 +1297,10 @@ static void usage(const char *argv0)
 		"  --wb-bias R,B     multiply the auto white balance red/blue gains,\n"
 		"                    e.g. 0.95,1.05 for a cooler picture (default 1,1)\n"
 		"  --target F        auto-exposure target, 0.05-0.5 (default 0.18)\n"
-		"  --saturation F    colour saturation (default 1.2)\n"
+		"  --saturation F    colour saturation (default 1.0, 1.2 with --ccm off)\n"
+		"  --lsc R,B,Y|off   lens shading: extra red, blue and brightness gain at\n"
+		"                    the corner (default 0.5,0,0.6 rear, 0.4,0,0.5 front)\n"
+		"  --ccm on|off      colour correction matrix (default on)\n"
 		"  --ir-led PATH     IR flood LED sysfs dir (default: auto for --camera ir)\n"
 		"  --no-ir-led       never touch the IR LED\n"
 		"  --always-on       stream even with no application reading\n"
@@ -1258,6 +1320,8 @@ int main(int argc, char **argv)
 		{ "wb-bias", required_argument, NULL, 'B' },
 		{ "target", required_argument, NULL, 't' },
 		{ "saturation", required_argument, NULL, 'u' },
+		{ "lsc", required_argument, NULL, 'C' },
+		{ "ccm", required_argument, NULL, 'M' },
 		{ "ir-led", required_argument, NULL, 'l' },
 		{ "no-ir-led", no_argument, NULL, 'L' },
 		{ "always-on", no_argument, NULL, 'a' },
@@ -1270,13 +1334,25 @@ int main(int argc, char **argv)
 	unsigned int def_w = 0, def_h = 0, def_ow = 0, def_oh = 0;
 	int def_black = 64;
 	bool def_black_auto = true, black_given = false, out_given = false;
-	bool no_led = false;
+	bool no_led = false, lsc_given = false, sat_given = false;
+	double def_lsc_r = 0, def_lsc_b = 0, def_lsc_y = 0;
 	int opt;
+	/* A mild generic matrix for OmniVision sensors without calibration
+	 * data: takes the green overlap out of red and blue, which white
+	 * balance alone leaves in (muted, greenish skin). Rows sum to 1, so
+	 * greys stay grey. */
+	static const double generic_ccm[9] = {
+		 1.45, -0.30, -0.15,
+		-0.20,  1.40, -0.20,
+		-0.05, -0.40,  1.45,
+	};
 
 	memset(&c, 0, sizeof(c));
 	c.black_level = 64;
 	c.target = 0.18;
-	c.saturation = 1.2;
+	c.saturation = 1.0;
+	c.ccm_on = true;
+	memcpy(c.ccm, generic_ccm, sizeof(c.ccm));
 	c.wb_bias_r = c.wb_bias_b = 1.0;
 	c.soft_gain = 1.0;
 	c.wb_r = c.wb_b = 1.0;
@@ -1315,7 +1391,23 @@ int main(int argc, char **argv)
 				die("bad --wb-bias '%s' (R,B between 0.25 and 4)", optarg);
 			break;
 		case 't': c.target = atof(optarg); break;
-		case 'u': c.saturation = atof(optarg); break;
+		case 'u': c.saturation = atof(optarg); sat_given = true; break;
+		case 'C':
+			lsc_given = true;
+			if (!strcmp(optarg, "off"))
+				c.lsc_r = c.lsc_b = c.lsc_y = 0;
+			else if (sscanf(optarg, "%lf,%lf,%lf", &c.lsc_r, &c.lsc_b, &c.lsc_y) != 3 ||
+				 fabs(c.lsc_r) > 2 || fabs(c.lsc_b) > 2 || c.lsc_y < 0 || c.lsc_y > 3)
+				die("bad --lsc '%s' (R,B,Y or off)", optarg);
+			break;
+		case 'M':
+			if (!strcmp(optarg, "on"))
+				c.ccm_on = true;
+			else if (!strcmp(optarg, "off"))
+				c.ccm_on = false;
+			else
+				die("bad --ccm '%s' (on or off)", optarg);
+			break;
 		case 'l': c.led_path = optarg; break;
 		case 'L': no_led = true; break;
 		case 'a': c.always_on = true; break;
@@ -1336,12 +1428,15 @@ int main(int argc, char **argv)
 			 * (64 crushed the blue channel in shadows: a yellow picture.) */
 			def_black = 16;
 			def_black_auto = false;
+			def_lsc_r = 0.4, def_lsc_y = 0.5;
 		} else if (!strcmp(camera, "rear")) {
 			c.sensor_prefix = "ov8865";
 			default_out = "/dev/video51";
 			c.label = "Surface Rear Camera";
 			def_w = 3264, def_h = 2448;
 			def_ow = 1280, def_oh = 720;
+			/* the driver turns the sensor's own lens correction off */
+			def_lsc_r = 0.5, def_lsc_y = 0.6;
 		} else if (!strcmp(camera, "ir")) {
 			c.sensor_prefix = "ov7251";
 			default_out = "/dev/video52";
@@ -1363,6 +1458,13 @@ int main(int argc, char **argv)
 		c.black_level = def_black;
 		c.black_auto = def_black_auto;
 	}
+	if (!lsc_given) {
+		c.lsc_r = def_lsc_r;
+		c.lsc_b = def_lsc_b;
+		c.lsc_y = def_lsc_y;
+	}
+	if (!sat_given && !c.ccm_on)
+		c.saturation = 1.2;
 	if (!c.sensor_prefix || !c.output) {
 		usage(argv[0]);
 		return 1;

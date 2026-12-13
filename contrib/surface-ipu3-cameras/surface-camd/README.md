@@ -70,7 +70,9 @@ Set options in `/etc/default/surface-camd`, for example
 | `--target F` | 0.18 | Auto-exposure brightness target |
 | `--output-size WxH` | 1280x720 (front/rear), native (IR) | Webcam size, centre-cropped to its aspect ratio. Standard sizes matter for Zoom; `native` gives the full half-resolution image |
 | `--wb-bias R,B` | 1,1 | Fine-tune the automatic white balance: e.g. `0.95,1.08` for a cooler, bluer picture, `1.05,0.95` for a warmer one |
-| `--saturation F` | 1.2 | Colour saturation |
+| `--saturation F` | 1.0 (1.2 with `--ccm off`) | Colour saturation |
+| `--lsc R,B,Y\|off` | 0.5,0,0.6 (rear), 0.4,0,0.5 (front) | Lens shading: extra red, blue and brightness gain at the image corners. Raise R if the edges still look green, lower it if they look pink |
+| `--ccm on\|off` | on | Colour correction matrix (a mild generic one; greys stay grey) |
 | `--black-level N\|auto` | 16 (front), auto (rear, IR) | Sensor black level (10-bit). `auto` starts at 64 and lowers it to the darkest pixels, like libcamera's software ISP |
 | `--no-ir-led` | | Don't switch the IR LED |
 | `--always-on` | | Stream even when no app is reading |
@@ -93,6 +95,13 @@ offering the libcamera versions of the cameras.
   works from near-grey pixels, so a coloured wall or face doesn't tint the
   picture. If it's still not to your taste, add for example
   `SURFACE_CAMD_ARGS="--wb-bias 0.95,1.08"` to `/etc/default/surface-camd`.
+- **Green tint (0.3.x).** Two causes, both fixed in 0.4.0. In a dim room the
+  raw red and blue values stayed under the noise cut-off even at full gain, so
+  white balance never ran and the picture kept the sensor's raw green; it now
+  judges noise by the green channel. And the lenses lose red toward the
+  corners (the rear sensor's own lens correction is switched off by its
+  driver), which left the edges green-cyan; `--lsc` puts it back. A colour
+  matrix now also takes the green overlap out of skin and other colours.
 - **Zoom (and other strict apps).** The cameras are 1280x720 YUYV at 30 fps,
   capture-only devices (v4l2loopback "exclusive caps"), which is what Zoom
   expects. In Zoom: Settings → Video → Camera → "Surface Front Camera".

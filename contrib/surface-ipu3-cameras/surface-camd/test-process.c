@@ -222,11 +222,118 @@ static void test_zoom_output_size(void)
 	CHECK(c.ow == 640 && c.oh == 480 && c.xmap[639] == 639 && c.ymap[479] == 479, "IR native");
 }
 
+
+/* Dim room: a grey scene whose raw red and blue stay under 20 (green ~30)
+ * even at full sensor gain. The old per-channel noise test skipped every
+ * pixel, white balance never ran and the picture stayed raw green. */
+static int dim_daylight(unsigned x, unsigned y, int ch)
+{
+	(void)x; (void)y;
+	return 16 + (ch == 0 ? 17 : ch == 1 ? 30 : 19);
+}
+
+static void test_dim_room_not_green(void)
+{
+	struct cam c;
+	double u, v;
+
+	init(&c, MEDIA_BUS_FMT_SBGGR10_1X10, 64, 64);
+	c.black_level = 16;
+	uint8_t *raw = make_bayer(&c, dim_daylight);
+
+	run(&c, raw, 80);
+	mean_uv(&c, 0, c.oh, &u, &v);
+	CHECK(fabs(u - 128) <= 4 && fabs(v - 128) <= 4, "dim grey room neutral: U %.1f V %.1f (wb %.2f,%.2f)",
+	      u, v, c.wb_r, c.wb_b);
+	free(raw);
+}
+
+/* Lens shading: red falls off toward the corners faster than green, as on
+ * the OV8858/OV8865 modules (the sensor's own correction is off). A grey
+ * card then has green-cyan edges; --lsc puts the red back. */
+static unsigned g_lsc_w, g_lsc_h;
+static int shaded_grey(unsigned x, unsigned y, int ch)
+{
+	double hx = g_lsc_w / 2.0, hy = g_lsc_h / 2.0;
+	double dx = x + 0.5 - hx, dy = y + 0.5 - hy;
+	double d = (dx * dx + dy * dy) / (hx * hx + hy * hy);
+	double lum = 300 / (1 + 0.6 * d);
+	double k = ch == 0 ? 0.6 / (1 + 0.5 * d) : ch == 1 ? 1.0 : 0.7;
+
+	return 16 + (int)(lum * k);
+}
+
+static void test_lens_shading_edges(void)
+{
+	struct cam c;
+	double u_c, v_c, u_e, v_e;
+
+	init(&c, MEDIA_BUS_FMT_SBGGR10_1X10, 128, 96);
+	c.black_level = 16;
+	g_lsc_w = c.bw; g_lsc_h = c.bh;
+	uint8_t *raw = make_bayer(&c, shaded_grey);
+
+	run(&c, raw, 60);
+	mean_uv(&c, 0, 3, &u_e, &v_e);
+	mean_uv(&c, c.oh / 2 - 2, c.oh / 2 + 2, &u_c, &v_c);
+	CHECK(v_c - v_e > 2, "reproduces green-cyan edges without lens shading (V edge %.1f, centre %.1f)", v_e, v_c);
+
+	init(&c, MEDIA_BUS_FMT_SBGGR10_1X10, 128, 96);
+	c.black_level = 16;
+	c.lsc_r = 0.5; c.lsc_y = 0.6;
+	setup_maps(&c);
+	run(&c, raw, 60);
+	mean_uv(&c, 0, 3, &u_e, &v_e);
+	mean_uv(&c, c.oh / 2 - 2, c.oh / 2 + 2, &u_c, &v_c);
+	CHECK(fabs(u_e - 128) <= 4 && fabs(v_e - 128) <= 4, "edges neutral with --lsc: U %.1f V %.1f", u_e, v_e);
+	CHECK(fabs(u_c - 128) <= 4 && fabs(v_c - 128) <= 4, "centre neutral with --lsc: U %.1f V %.1f", u_c, v_c);
+	free(raw);
+}
+
+/* The colour matrix keeps greys grey and doesn't turn clipped whites pink. */
+static int bright_grey(unsigned x, unsigned y, int ch)
+{
+	(void)y;
+	int l = x < 16 ? 250 : 1023;
+	return ch == 1 ? (x < 16 ? 16 + l : 1023) : (x < 16 ? 16 + l * 6 / 10 : 1023);
+}
+
+static void test_ccm_keeps_grey(void)
+{
+	struct cam c;
+	static const double m[9] = { 1.45, -0.30, -0.15, -0.20, 1.40, -0.20, -0.05, -0.40, 1.45 };
+
+	init(&c, MEDIA_BUS_FMT_SBGGR10_1X10, 64, 64);
+	c.black_level = 16;
+	c.ccm_on = true;
+	memcpy(c.ccm, m, sizeof(m));
+	uint8_t *raw = make_bayer(&c, bright_grey);
+
+	run(&c, raw, 60);
+	/* left half is grey, right half clipped white: both neutral */
+	double su = 0, sv = 0, cu = 0, cv = 0;
+	unsigned n = 0, k = 0;
+
+	for (unsigned y = 0; y < c.oh; y++)
+		for (unsigned x = 0; x + 3 < c.ow * 2; x += 4) {
+			const uint8_t *p = c.out + (size_t)y * c.ow * 2 + x;
+
+			if (x / 2 < 12) { su += p[1]; sv += p[3]; n++; }
+			else if (x / 2 > 20) { cu += p[1]; cv += p[3]; k++; }
+		}
+	CHECK(fabs(su / n - 128) <= 4 && fabs(sv / n - 128) <= 4, "grey neutral with ccm: U %.1f V %.1f", su / n, sv / n);
+	CHECK(fabs(cu / k - 128) <= 6 && fabs(cv / k - 128) <= 6, "clipped white neutral with ccm: U %.1f V %.1f", cu / k, cv / k);
+	free(raw);
+}
+
 int main(void)
 {
 	test_yellow_shadows();
 	test_awb_ignores_coloured_walls();
 	test_zoom_output_size();
+	test_dim_room_not_green();
+	test_lens_shading_edges();
+	test_ccm_keeps_grey();
 
 	uint32_t codes[] = { MEDIA_BUS_FMT_SBGGR10_1X10, MEDIA_BUS_FMT_SGBRG10_1X10,
 			     MEDIA_BUS_FMT_SGRBG10_1X10, MEDIA_BUS_FMT_SRGGB10_1X10 };
