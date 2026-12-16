@@ -1,36 +1,62 @@
 #!/bin/sh
 # Optimized battery charging for Surface devices: stop charging at a set level.
-# Usage: surface-battery-limit [status|set <40-100>|on|off|apply]
-#   on    -> limit to $LIMIT (default 80)     off -> 100 (full charge)
-#   apply -> re-apply the saved limit (used by the systemd unit at boot)
-# Needs root to write. Works with any battery exposing charge_control_end_threshold.
+# Usage: surface-battery-limit [status|set <40-100>|on|off|apply|notify]
+#   on     -> limit to $LIMIT (default 80)     off -> 100 (full charge)
+#   apply  -> re-apply the saved limit (used by the systemd unit at boot)
+#   notify -> software fallback: desktop reminder to unplug at $LIMIT. Needs no root.
+# Hardware limit needs root and a battery exposing a charge-limit sysfs node.
+# Surface Pro 5 (2017) usually has none, so use `notify` there.
 
 CONF=/etc/surface-battery-limit.conf
 LIMIT=80
 [ -r "$CONF" ] && . "$CONF"
 
-bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | while read -r b; do
-    [ -w "$b/charge_control_end_threshold" ] || [ -e "$b/charge_control_end_threshold" ] && { echo "$b"; break; }
-done)
+bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n1)
+[ -n "$bat" ] || { echo "No battery found." >&2; exit 1; }
 
-if [ -z "$bat" ]; then
-    echo "No battery with charge_control_end_threshold found." >&2
-    echo "Your kernel/firmware may not support a charge limit on this model." >&2
+node=
+for n in charge_control_end_threshold charge_stop_threshold; do
+    [ -e "$bat/$n" ] && { node="$bat/$n"; break; }
+done
+
+need_node() {
+    [ -n "$node" ] && return 0
+    echo "$(basename "$bat") has no charge-limit node; the kernel/firmware can't cap charging here." >&2
+    echo "Use 'notify' (see README) for a reminder at ${LIMIT}%." >&2
     exit 1
-fi
-node="$bat/charge_control_end_threshold"
+}
 
 set_limit() {
+    need_node
     case "$1" in ''|*[!0-9]*) echo "Limit must be a number." >&2; exit 2;; esac
     if [ "$1" -lt 40 ] || [ "$1" -gt 100 ]; then echo "Limit must be 40-100." >&2; exit 2; fi
     echo "$1" > "$node" || exit 1
     echo "Charge limit set to $1%"
 }
 
+notify() {
+    ac=
+    for p in /sys/class/power_supply/*; do
+        [ "$(cat "$p/type" 2>/dev/null)" = Mains ] && [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && ac=1
+    done
+    flag="${XDG_RUNTIME_DIR:-/tmp}/surface-battery-limit.notified"
+    cap=$(cat "$bat/capacity")
+    if [ -n "$ac" ] && [ "$cap" -ge "$LIMIT" ]; then
+        [ -e "$flag" ] && return 0
+        : > "$flag"
+        msg="Battery is at ${cap}%. Unplug the charger to protect battery health."
+        if command -v notify-send >/dev/null 2>&1; then notify-send -u normal "Optimized charging" "$msg"
+        else echo "$msg"; fi
+    else
+        rm -f "$flag"
+    fi
+}
+
 case "${1:-status}" in
-    status) echo "$(basename "$bat"): limit $(cat "$node")%, level $(cat "$bat/capacity")%, $(cat "$bat/status")" ;;
+    status) echo "$(basename "$bat"): level $(cat "$bat/capacity")%, $(cat "$bat/status"), limit ${node:+$(cat "$node")%}${node:-unsupported (use notify)}" ;;
     set)    set_limit "$2" ;;
     on|apply) set_limit "$LIMIT" ;;
     off)    set_limit 100 ;;
-    *)      echo "Usage: $0 [status|set <40-100>|on|off|apply]" >&2; exit 2 ;;
+    notify) notify ;;
+    *)      echo "Usage: $0 [status|set <40-100>|on|off|apply|notify]" >&2; exit 2 ;;
 esac
