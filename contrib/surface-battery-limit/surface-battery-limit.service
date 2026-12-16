@@ -1,0 +1,10 @@
+[Unit]
+Description=Optimized battery charging (charge limit)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/surface-battery-limit apply
+
+[Install]
+WantedBy=multi-user.target

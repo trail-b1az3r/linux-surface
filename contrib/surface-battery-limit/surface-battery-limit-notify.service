@@ -1,0 +1,6 @@
+[Unit]
+Description=Optimized battery charging reminder
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/surface-battery-limit notify
